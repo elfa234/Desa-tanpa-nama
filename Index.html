@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Desa Kabut - Chapter 1</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body, html { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: 'Courier New', monospace; color: #eee; }
+  #gameCanvas { display: block; width: 100%; height: 100%; }
+
+  #startScreen, #jumpscareScreen, #chapterEndScreen {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    background: rgba(5, 5, 8, 0.95); z-index: 20; text-align: center; padding: 20px;
+  }
+  #jumpscareScreen { background: #4a0000; display: none; z-index: 30; }
+  #chapterEndScreen { display: none; z-index: 25; }
+  h1 { color: #b30000; font-size: 28px; margin-bottom: 10px; text-shadow: 0 0 10px #ff0000; }
+  p { font-size: 14px; color: #bbb; max-width: 400px; line-height: 1.5; margin-bottom: 20px; }
+  button.btn {
+    background: #800000; color: #fff; border: 1px solid #ff3333; padding: 12px 28px;
+    font-size: 16px; font-family: inherit; cursor: pointer; border-radius: 4px;
+  }
+  button.btn:active { background: #b30000; }
+
+  #hud { position: absolute; top: 12px; left: 12px; z-index: 10; pointer-events: none; }
+  #chapterTitle { font-size: 14px; color: #ff5555; font-weight: bold; }
+  #objective { font-size: 13px; color: #ddd; margin-top: 4px; }
+
+  #dialogBox {
+    position: absolute; bottom: 135px; left: 50%; transform: translateX(-50%);
+    width: 88%; max-width: 480px; background: rgba(10, 10, 12, 0.85);
+    border: 1px solid #555; padding: 12px; border-radius: 6px;
+    font-size: 13px; color: #f0e6d2; text-align: center; z-index: 12;
+    display: none; pointer-events: none;
+  }
+
+  #joystickZone {
+    position: absolute; bottom: 20px; left: 20px; width: 110px; height: 110px;
+    border-radius: 50%; background: rgba(255, 255, 255, 0.08);
+    border: 2px solid rgba(255, 255, 255, 0.2); z-index: 15; touch-action: none;
+  }
+  #joystickKnob {
+    position: absolute; top: 35px; left: 35px; width: 40px; height: 40px;
+    border-radius: 50%; background: rgba(255, 255, 255, 0.35); pointer-events: none;
+  }
+  #lookZone {
+    position: absolute; top: 0; right: 0; width: 55%; height: 100%; z-index: 10; touch-action: none;
+  }
+  #interactBtn {
+    position: absolute; bottom: 45px; right: 25px; padding: 14px 20px;
+    background: rgba(180, 120, 0, 0.85); color: #fff; border: 2px solid #ffcc00;
+    border-radius: 8px; font-weight: bold; font-size: 14px; z-index: 16; display: none;
+  }
+  #dangerOverlay {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    box-shadow: inset 0 0 60px rgba(255, 0, 0, 0); pointer-events: none; z-index: 5; transition: 0.2s;
+  }
+</style>
+</head>
+<body>
+
+<div id="dangerOverlay"></div>
+
+<div id="startScreen">
+  <h1>DESA TANPA NAMA</h1>
+  <p>Kamu terbangun di tengah desa berkabut. Gunakan joystick kiri untuk berjalan, geser layar kanan untuk menoleh. Hindari Penjaga Desa.</p>
+  <button class="btn" onclick="startGame()">MULAI PERMAINAN</button>
+</div>
+
+<div id="jumpscareScreen">
+  <h1 style="font-size:36px; color:#fff;">TERTANGKAP!</h1>
+  <p style="color:#ffcccc;">Penjaga Desa menyeretmu kembali ke api unggun...</p>
+  <button class="btn" onclick="respawnPlayer()">BANGUN KEMBALI</button>
+</div>
+
+<div id="chapterEndScreen">
+  <h1>CHAPTER 1 SELESAI</h1>
+  <p>Gerbang hutan tua telah terbuka. Kegelapan yang lebih pekat menantimu di balik pepohonan...</p>
+  <button class="btn" onclick="location.reload()">MAIN ULANG CHAPTER 1</button>
+</div>
+
+<div id="hud">
+  <div id="chapterTitle">CHAPTER 1: DESA BERKABUT</div>
+  <div id="objective">Catatan Ditemukan: 0 / 3</div>
+</div>
+
+<div id="dialogBox"></div>
+
+<div id="joystickZone"><div id="joystickKnob"></div></div>
+<div id="lookZone"></div>
+<button id="interactBtn" onclick="triggerInteraction()">AMBIL CATATAN</button>
+
+<canvas id="gameCanvas"></canvas>
+
+<script src="https://cloudflare.com"></script>
+<script>
+let scene, camera, renderer, flashlight, enemy;
+let notes = [], obstacles = [], gateMesh;
+let notesCollected = 0, gateUnlocked = false, isPlaying = false;
+let yaw = 0, pitch = 0;
+let moveForward = 0, moveRight = 0;
+let stepTimer = 0, dialogTimeout;
+let audioCtx;
+
+const storyTexts = [
+  "Kepalaku pusing... Di mana ini? Api unggun ini satu-satunya cahaya hangat di desa mati ini.",
+  "Catatan 1: 'Jangan biarkan mata merahnya menatapmu terlalu lama. Dia menjaga gerbang desa.'",
+  "Catatan 2: 'Tiga segel kertas mengunci gerbang hutan. Kumpulkan semuanya jika ingin keluar.'",
+  "Catatan 3: 'Segel terakhir hancur! Gerbang utara kini terbuka. Larilah menuju hutan!'"
+];
+
+function initAudio() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function playSound(type) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+
+  const now = audioCtx.currentTime;
+  if (type === 'step') {
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(75, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.08);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.start(now); osc.stop(now + 0.08);
+  } else if (type === 'pickup') {
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(440, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.25);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc.start(now); osc.stop(now + 0.25);
+  } else if (type === 'jumpscare') {
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.linearRampToValueAtTime(45, now + 0.7);
+    gain.gain.setValueAtTime(0.4, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    osc.start(now); osc.stop(now + 0.7);
+  }
+}
+
+function showDialog(text, duration = 4500) {
+  const box = document.getElementById('dialogBox');
+  box.innerText = text;
+  box.style.display = 'block';
+  clearTimeout(dialogTimeout);
+  dialogTimeout = setTimeout(() => { box.style.display = 'none'; }, duration);
+}
+
+function init3D() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x040508);
+  scene.fog = new THREE.FogExp2(0x040508, 0.055);
+
+  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.set(0, 1.7, 0);
+
+  renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gameCanvas'), antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+  const ambient = new THREE.AmbientLight(0x111522, 0.5);
+  scene.add(ambient);
+
+  flashlight = new THREE.SpotLight(0xfff5e0, 2.2, 28, Math.PI / 5, 0.4, 1);
+  camera.add(flashlight);
+  camera.add(flashlight.target);
+  flashlight.target.position.set(0, 0, -5);
+  scene.add(camera);
+
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(120, 120),
+    new THREE.MeshStandardMaterial({ color: 0x161815, roughness: 0.9 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  buildVillage();
+  spawnNotes();
+  createEnemy();
+  setupControls();
+}
+
+function addBox(w, h, d, x, y, z, color, isObstacle = true) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({ color: color, roughness: 0.8 })
+  );
+  mesh.position.set(x, y, z);
+  scene.add(mesh);
+  if (isObstacle) obstacles.push({ x, z, hw: w / 2 + 0.5, hd: d / 2 + 0.5 });
+  return mesh;
+}
+
+function buildVillage() {
+  addBox(1.2, 0.3, 1.2, 0, 0.15, -2.5, 0x3b2314, true);
+  const fireLight = new THREE.PointLight(0xff5500, 1.8, 10);
+  fireLight.position.set(0, 1, -2.5);
+  scene.add(fireLight);
+
+  const houses = [
+    [-12, -10], [12, -12], [-14, 10], [13, 12], [-22, -2], [22, 0]
+  ];
+  houses.forEach(([hx, hz]) => {
+    addBox(6, 4.5, 6, hx, 2.25, hz, 0x2b1d14);
+    const roof = new THREE.Mesh(
+      new THREE.ConeGeometry(5, 2.5, 4),
+      new THREE.MeshStandardMaterial({ color: 0x1a110b })
+    );
+    roof.position.set(hx, 5.7, hz);
+    roof.rotation.y = Math.PI / 4;
+    scene.add(roof);
+  });
+
+  [[-6, -16], [6, -26]].forEach(([lx, lz]) => {
+    addBox(0.3, 4.5, 0.3, lx, 2.25, lz, 0x222222);
+    const bulb = new THREE.PointLight(0xffaa44, 0.9, 9);
+    bulb.position.set(lx, 4.3, lz);
+    scene.add(bulb);
+  });
+
+  addBox(30, 3.5, 1, -18, 1.75, -35, 0x1e1610);
+  addBox(30, 3.5, 1, 18, 1.75, -35, 0x1e1610);
+  addBox(70, 3.5, 1, 0, 1.75, 35, 0x1e1610);
+  addBox(1, 3.5, 70, -35, 1.75, 0, 0x1e1610);
+  addBox(1, 3.5, 70, 35, 1.75, 0, 0x1e1610);
+
+  gateMesh = addBox(6, 3.5, 0.6, 0, 1.75, -35, 0x4a1c1c, false);
+}
+
+function spawnNotes() {
+  const coords = [[-16, -15], [17, 15], [-18, 16]];
+  coords.forEach(([nx, nz]) => {
+    const note = new THREE.Mesh(
+      new THREE.BoxGeometry(0.5, 0.6, 0.05),
+      new THREE.MeshBasicMaterial({ color: 0xffee88 })
+    );
+    note.position.set(nx, 1.2, nz);
+    const glow = new THREE.PointLight(0xffdd55, 1.2, 5);
+    note.add<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Desa Kabut - Chapter 1</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  body, html { width: 100%; height: 100%; overflow: hidden; background: #000; font-family: 'Courier New', monospace; color: #eee; }
+  #gameCanvas { display: block; width: 100%; height: 100%; }
+
+  #startScreen, #jumpscareScreen, #chapterEndScreen {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    background: rgba(5, 5, 8, 0.95); z-index: 20; text-align: center; padding: 20px;
+  }
+  #jumpscareScreen { background: #4a0000; display: none; z-index: 30; }
+  #chapterEndScreen { display: none; z-index: 25; }
+  h1 { color: #b30000; font-size: 28px; margin-bottom: 10px; text-shadow: 0 0 10px #ff0000; }
+  p { font-size: 14px; color: #bbb; max-width: 400px; line-height: 1.5; margin-bottom: 20px; }
+  button.btn {
+    background: #800000; color: #fff; border: 1px solid #ff3333; padding: 12px 28px;
+    font-size: 16px; font-family: inherit; cursor: pointer; border-radius: 4px;
+  }
+  button.btn:active { background: #b30000; }
+
+  #hud { position: absolute; top: 12px; left: 12px; z-index: 10; pointer-events: none; }
+  #chapterTitle { font-size: 14px; color: #ff5555; font-weight: bold; }
+  #objective { font-size: 13px; color: #ddd; margin-top: 4px; }
+
+  #dialogBox {
+    position: absolute; bottom: 135px; left: 50%; transform: translateX(-50%);
+    width: 88%; max-width: 480px; background: rgba(10, 10, 12, 0.85);
+    border: 1px solid #555; padding: 12px; border-radius: 6px;
+    font-size: 13px; color: #f0e6d2; text-align: center; z-index: 12;
+    display: none; pointer-events: none;
+  }
+
+  #joystickZone {
+    position: absolute; bottom: 20px; left: 20px; width: 110px; height: 110px;
+    border-radius: 50%; background: rgba(255, 255, 255, 0.08);
+    border: 2px solid rgba(255, 255, 255, 0.2); z-index: 15; touch-action: none;
+  }
+  #joystickKnob {
+    position: absolute; top: 35px; left: 35px; width: 40px; height: 40px;
+    border-radius: 50%; background: rgba(255, 255, 255, 0.35); pointer-events: none;
+  }
+  #lookZone {
+    position: absolute; top: 0; right: 0; width: 55%; height: 100%; z-index: 10; touch-action: none;
+  }
+  #interactBtn {
+    position: absolute; bottom: 45px; right: 25px; padding: 14px 20px;
+    background: rgba(180, 120, 0, 0.85); color: #fff; border: 2px solid #ffcc00;
+    border-radius: 8px; font-weight: bold; font-size: 14px; z-index: 16; display: none;
+  }
+  #dangerOverlay {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    box-shadow: inset 0 0 60px rgba(255, 0, 0, 0); pointer-events: none; z-index: 5; transition: 0.2s;
+  }
+</style>
+</head>
+<body>
+
+<div id="dangerOverlay"></div>
+
+<div id="startScreen">
+  <h1>DESA TANPA NAMA</h1>
+  <p>Kamu terbangun di tengah desa berkabut. Gunakan joystick kiri untuk berjalan, geser layar kanan untuk menoleh. Hindari Penjaga Desa.</p>
+  <button class="btn" onclick="startGame()">MULAI PERMAINAN</button>
+</div>
+
+<div id="jumpscareScreen">
+  <h1 style="font-size:36px; color:#fff;">TERTANGKAP!</h1>
+  <p style="color:#ffcccc;">Penjaga Desa menyeretmu kembali ke api unggun...</p>
+  <button class="btn" onclick="respawnPlayer()">BANGUN KEMBALI</button>
+</div>
+
+<div id="chapterEndScreen">
+  <h1>CHAPTER 1 SELESAI</h1>
+  <p>Gerbang hutan tua telah terbuka. Kegelapan yang lebih pekat menantimu di balik pepohonan...</p>
+  <button class="btn" onclick="location.reload()">MAIN ULANG CHAPTER 1</button>
+</div>
+
+<div id="hud">
+  <div id="chapterTitle">CHAPTER 1: DESA BERKABUT</div>
+  <div id="objective">Catatan Ditemukan: 0 / 3</div>
+</div>
+
+<div id="dialogBox"></div>
+
+<div id="joystickZone"><div id="joystickKnob"></div></div>
+<div id="lookZone"></div>
+<button id="interactBtn" onclick="triggerInteraction()">AMBIL CATATAN</button>
+
+<canvas id="gameCanvas"></canvas>
+
+<script src="https://cloudflare.com"></script>
+<script>
+let scene, camera, renderer, flashlight, enemy;
+let notes = [], obstacles = [], gateMesh;
+let notesCollected = 0, gateUnlocked = false, isPlaying = false;
+let yaw = 0, pitch = 0;
+let moveForward = 0, moveRight = 0;
+let stepTimer = 0, dialogTimeout;
+let audioCtx;
+
+const storyTexts = [
+  "Kepalaku pusing... Di mana ini? Api unggun ini satu-satunya cahaya hangat di desa mati ini.",
+  "Catatan 1: 'Jangan biarkan mata merahnya menatapmu terlalu lama. Dia menjaga gerbang desa.'",
+  "Catatan 2: 'Tiga segel kertas mengunci gerbang hutan. Kumpulkan semuanya jika ingin keluar.'",
+  "Catatan 3: 'Segel terakhir hancur! Gerbang utara kini terbuka. Larilah menuju hutan!'"
+];
+
+function initAudio() {
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function playSound(type) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+
+  const now = audioCtx.currentTime;
+  if (type === 'step') {
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(75, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.08);
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.start(now); osc.stop(now + 0.08);
+  } else if (type === 'pickup') {
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(440, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.25);
+    gain.gain.setValueAtTime(0.15, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+    osc.start(now); osc.stop(now + 0.25);
+  } else if (type === 'jumpscare') {
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.linearRampToValueAtTime(45, now + 0.7);
+    gain.gain.setValueAtTime(0.4, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+    osc.start(now); osc.stop(now + 0.7);
+  }
+}
+
+function showDialog(text, duration = 4500) {
+  const box = document.getElementById('dialogBox');
+  box.innerText = text;
+  box.style.display = 'block';
+  clearTimeout(dialogTimeout);
+  dialogTimeout = setTimeout(() => { box.style.display = 'none'; }, duration);
+}
+
+function init3D() {
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x040508);
+  scene.fog = new THREE.FogExp2(0x040508, 0.055);
+
+  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
+  camera.position.set(0, 1.7, 0);
+
+  renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gameCanvas'), antialias: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+  const ambient = new THREE.AmbientLight(0x111522, 0.5);
+  scene.add(ambient);
+
+  flashlight = new THREE.SpotLight(0xfff5e0, 2.2, 28, Math.PI / 5, 0.4, 1);
+  camera.add(flashlight);
+  camera.add(flashlight.target);
+  flashlight.target.position.set(0, 0, -5);
+  scene.add(camera);
+
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(120, 120),
+    new THREE.MeshStandardMaterial({ color: 0x161815, roughness: 0.9 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  scene.add(ground);
+
+  buildVillage();
+  spawnNotes();
+  createEnemy();
+  setupControls();
+}
+
+function addBox(w, h, d, x, y, z, color, isObstacle = true) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({ color: color, roughness: 0.8 })
+  );
+  mesh.position.set(x, y, z);
+  scene.add(mesh);
+  if (isObstacle) obstacles.push({ x, z, hw: w / 2 + 0.5, hd: d / 2 + 0.5 });
+  return mesh;
+}
+
+function buildVillage() {
+  addBox(1.2, 0.3, 1.2, 0, 0.15, -2.5, 0x3b2314, true);
+  const fireLight = new THREE.PointLight(0xff5500, 1.8, 10);
+  fireLight.position.set(0, 1, -2.5);
+  scene.add(fireLight);
+
+  const houses = [
+    [-12, -10], [12, -12], [-14, 10], [13, 12], [-22, -2], [22, 0]
+  ];
+  houses.forEach(([hx, hz]) => {
+    addBox(6, 4.5, 6, hx, 2.25, hz, 0x2b1d14);
+    const roof = new THREE.Mesh(
+      new THREE.ConeGeometry(5, 2.5, 4),
+      new THREE.MeshStandardMaterial({ color: 0x1a110b })
+    );
+    roof.position.set(hx, 5.7, hz);
+    roof.rotation.y = Math.PI / 4;
+    scene.add(roof);
+  });
+
+  [[-6, -16], [6, -26]].forEach(([lx, lz]) => {
+    addBox(0.3, 4.5, 0.3, lx, 2.25, lz, 0x222222);
+    const bulb = new THREE.PointLight(0xffaa44, 0.9, 9);
+    bulb.position.set(lx, 4.3, lz);
+    scene.add(bulb);
+  });
+
+  addBox(30, 3.5, 1, -18, 1.75, -35, 0x1e1610);
+  addBox(30, 3.5, 1, 18, 1.75, -35, 0x1e1610);
+  addBox(70, 3.5, 1, 0, 1.75, 35, 0x1e1610);
+  addBox(1, 3.5, 70, -35, 1.75, 0, 0x1e1610);
+  addBox(1, 3.5, 70, 35, 1.75, 0, 0x1e1610);
+
+  gateMesh = addBox(6, 3.5, 0.6, 0, 1.75, -35, 0x4a1c1c, false);
+}
+
+function spawnNotes() {
+  const coords = [[-16, -15], [17, 15], [-18, 16]];
+  coords.forEach(([nx, nz]) => {
+    const note = new THREE.Mesh(
+      new THREE.BoxGeometry(0.5, 0.6, 0.05),
+      new THREE.MeshBasicMaterial({ color: 0xffee88 })
+    );
+    note.position.set(nx, 1.2, nz);
+    const glow = new THREE.PointLight(0xffdd55, 1.2, 5);
+    note.add(glow);
+    scene.add(note);
+    notes.push({ mesh: note, collected: false });
+  });
+}
+
+function createEnemy() {
+  enemy = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.ConeGeometry(0.7, 2.4, 8),
+    new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 1 })
+  );
+  body.position.y = 1.2;
+  enemy.add(body);
+
+  const eyeGeo = new THREE.SphereGeometry(0.07, 8, 8);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+  const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
+  const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
+  leftEye.position.set(-0.15, 2.0, 0.35);
+  rightEye.position.set(0.15, 2.0, 0.35);
+  enemy.add(leftEye, rightEye);
+
+  glow);
+    scene.add(note);
+    notes.push({ mesh: note, collected: false });
+  });
+}
+
+function createEnemy() {
+  enemy = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.ConeGeometry(0.7, 2.4, 8),
+    new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 1 })
+  );
+  body.position.y = 1.2;
+  enemy.add(body);
+
+  const eyeGeo = new THREE.SphereGeometry(0.07, 8, 8);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+  const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
+  const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
+  leftEye.position.set(-0.15, 2.0, 0.35);
+  rightEye.position.set(0.15, 2.0, 0.35);
+  enemy.add(leftEye, rightEye);
+    enemy.position.set(0, 0, -25);
+  scene.add(enemy);
+}
+
+function setupControls() {
+  const joyZone = document.getElementById('joystickZone');
+  const joyKnob = document.getElementById('joystickKnob');
+  let joyId = null, startX = 0, startY = 0;
+
+  joyZone.addEventListener('touchstart', e => {
+    const t = e.changedTouches[0];
+    joyId = t.identifier;
+    startX = t.clientX; startY = t.clientY;
+  });
+
+  joyZone.addEventListener('touchmove', e => {
+    for (let t of e.changedTouches) {
+      if (t.identifier === joyId) {
+        let dx = t.clientX - startX;
+        let dy = t.clientY - startY;
+        const dist = Math.min(Math.hypot(dx, dy), 35);
+        const angle = Math.atan2(dy, dx);
+        joyKnob.style.transform = `translate(${Math.cos(angle)*dist}px, ${Math.sin(angle)*dist}px)`;
+        moveRight = (Math.cos(angle) * dist) / 35;
+        moveForward = -(Math.sin(angle) * dist) / 35;
+      }
+    }
+  });
+
+  const resetJoy = e => {
+    for (let t of e.changedTouches) {
+      if (t.identifier === joyId) {
+        joyId = null; moveForward = 0; moveRight = 0;
+        joyKnob.style.transform = 'translate(0px, 0px)';
+      }
+    }
+  };
+  joyZone.addEventListener('touchend', resetJoy);
+  joyZone.addEventListener('touchcancel', resetJoy);
+
+  const lookZone = document.getElementById('lookZone');
+  let lookId = null, lastX = 0, lastY = 0;
+
+  lookZone.addEventListener('touchstart', e => {
+    const t = e.changedTouches[0];
+    lookId = t.identifier; lastX = t.clientX; lastY = t.clientY;
+  });
+
+  lookZone.addEventListener('touchmove', e => {
+    for (let t of e.changedTouches) {
+      if (t.identifier === lookId) {
+        yaw -= (t.clientX - lastX) * 0.005;
+        pitch -= (t.clientY - lastY) * 0.004;
+        pitch = Math.max(-Math.PI / 3, Math.min(Math.PI / 3, pitch));
+        lastX = t.clientX; lastY = t.clientY;
+      }
+    }
+  });
+
+  lookZone.addEventListener('touchend', e => {
+    for (let t of e.changedTouches) if (t.identifier === lookId) lookId = null;
+  });
+}
+
+let activeInteractTarget = null;
+
+function triggerInteraction() {
+  if (!activeInteractTarget) return;
+  if (activeInteractTarget.type === 'note') {
+    const noteObj = activeInteractTarget.obj;
+    noteObj.collected = true;
+    noteObj.mesh.visible = false;
+    notesCollected++;
+    playSound('pickup');
+    document.getElementById('objective').innerText = `Catatan Ditemukan: ${notesCollected} / 3`;
+    showDialog(storyTexts[notesCollected], 5500);
+
+    if (notesCollected === 3) {
+      gateUnlocked = true;
+      gateMesh.material.color.setHex(0x1b5e20);
+      document.getElementById('objective').innerText = "Menuju Gerbang Utara Desa!";
+    }
+  } else if (activeInteractTarget.type === 'gate' && gateUnlocked) {
+    isPlaying = false;
+    document.getElementById('chapterEndScreen').style.display = 'flex';
+  }
+}
+
+function checkCollision(nx, nz) {
+  if (Math.abs(nx) > 33 || Math.abs(nz) > 33) return true;
+  for (let o of obstacles) {
+    if (Math.abs(nx - o.x) < o.hw && Math.abs(nz - o.z) < o.hd) return true;
+  }
+  return false;
+}
+
+function startGame() {
+  initAudio();
+  document.getElementById('startScreen').style.display = 'none';
+  if (!scene) init3D();
+  respawnPlayer();
+}
+
+function respawnPlayer() {
+  document.getElementById('jumpscareScreen').style.display = 'none';
+  camera.position.set(0, 1.7, 0);
+  yaw = 0; pitch = 0;
+  enemy.position.set(0, 0, -28);
+  isPlaying = true;
+  showDialog(storyTexts[0], 5000);
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (!isPlaying) return;
+
+  camera.rotation.order = 'YXZ';
+  camera.rotation.y = yaw;
+  camera.rotation.x = pitch;
+
+  const speed = 0.085;
+  const forwardVec = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+  const rightVec = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+  let nextX = camera.position.x + (forwardVec.x * moveForward + rightVec.x * moveRight) * speed;
+  let nextZ = camera.position.z + (forwardVec.z * moveForward + rightVec.z * moveRight) * speed;
+
+  if (!checkCollision(nextX, camera.position.z)) camera.position.x = nextX;
+  if (!checkCollision(camera.position.x, nextZ)) camera.position.z = nextZ;
+
+  if (Math.hypot(moveForward, moveRight) > 0.2) {
+    stepTimer++;
+    if (stepTimer > 28) { playSound('step'); stepTimer = 0; }
+  }
+
+  const btn = document.getElementById('interactBtn');
+  activeInteractTarget = null;
+  btn.style.display = 'none';
+
+  notes.forEach(n => {
+    if (!n.collected) {
+      n.mesh.rotation.y += 0.03;
+      const dist = camera.position.distanceTo(n.mesh.position);
+      if (dist < 3.0) {
+        activeInteractTarget = { type: 'note', obj: n };
+        btn.innerText = "AMBIL CATATAN";
+        btn.style.display = 'block';
+      }
+    }
+  });
+
+  const gateDist = Math.hypot(camera.position.x - 0, camera.position.z - (-34));
+  if (gateDist < 3.5) {
+    activeInteractTarget = { type: 'gate' };
+    btn.innerText = gateUnlocked ? "BUKA GERBANG HUTAN" : "GERBANG TERKUNCI (3 CATATAN)";
+    btn.style.display = 'block';
+  }
+
+  const dx = camera.position.x - enemy.position.x;
+  const dz = camera.position.z - enemy.position.z;
+  const distToPlayer = Math.hypot(dx, dz);
+
+  enemy.lookAt(camera.position.x, 0, camera.position.z);
+  const enemySpeed = 0.038 + (notesCollected * 0.006);
+  if (distToPlayer > 1.2) {
+    enemy.position.x += (dx / distToPlayer) * enemySpeed;
+    enemy.position.z += (dz / distToPlayer) * enemySpeed;
+  }
+
+  const overlay = document.getElementById('dangerOverlay');
+  if (distToPlayer < 9) {
+    const intensity = Math.max(0, (9 - distToPlayer) / 9);
+    overlay.style.boxShadow = `inset 0 0 80px rgba(220, 0, 0, ${intensity * 0.85})`;
+  } else {
+    overlay.style.boxShadow = `inset 0 0 60px rgba(255, 0, 0, 0)`;
+  }
+
+  if (distToPlayer <= 1.3) {
+    isPlaying = false;
+    moveForward = 0; moveRight = 0;
+    playSound('jumpscare');
+    document.getElementById('jumpscareScreen').style.display = 'flex';
+  }
+
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('resize', () => {
+  if (!camera || !renderer) return;
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+init3D();
+animate();
+</script>
+</body>
+</html>
+
+
+  
